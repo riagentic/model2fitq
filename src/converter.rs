@@ -133,6 +133,14 @@ impl Converter {
         cmd
     }
 
+    /// Measures a pack. Converter 1.0.3 maps the original's experts read-only, then
+    /// writes the pack's into them when GPU memory is short, and crashes: it gets copies.
+    pub fn eval(&self) -> Command {
+        let mut cmd = self.program("python");
+        cmd.args(["-c", "import sys; from fitq.convert.ckpt import Checkpoint as C; C.mmap_tensor = C.get; from fitq.cli import main; sys.exit(main())", "eval"]);
+        cmd
+    }
+
     /// Compiles the GPU code now (some minutes, once): a compiler that cannot
     /// would otherwise show only hours into the run.
     pub fn compile(&self) -> Result<(), String> {

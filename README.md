@@ -59,7 +59,7 @@ None is needed. `model2fitq --help` lists them all; the useful ones:
 | `--dry-run` | the plan and the checks only |
 | `--download-only` | fetch now, convert later |
 | `--rate 1500k` | cap the download's speed |
-| `--eval` | measure the pack against the original (also on a finished pack) |
+| `--eval` | measure the pack against the original (also on a finished pack); the report goes beside it, `<pack>.eval.json` |
 | `-- --calib-bs 16` | what follows `--` goes to the converter: here, smaller GPU batches |
 
 `MODEL2FITQ_FITQ=dep/fitq` runs another converter, such as your own checkout. Keep that folder where it is until a run ends: the converter refuses to continue a run begun from another place.

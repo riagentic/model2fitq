@@ -19,7 +19,8 @@ options:
                    or ~/.cache/model2fitq when only that disk has the room)
   --src <dir>      where a repo's 16-bit files are kept (default <packs>/src/<name>)
   --rate <n>       cap the download's speed: 1500k, 5m (default: none)
-  --eval           measure the pack against the original when it is done
+  --eval           measure the pack against the original when it is done;
+                   the report goes to <out>.eval.json
   --download-only  fetch the 16-bit files and stop
   --dry-run        check everything and print the plan; download and convert nothing
   --force          go on even when the check says there is not enough room

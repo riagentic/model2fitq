@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3 - 2026-12-14
+
+- `--eval` no longer crashes on a large model when GPU memory runs short.
+- `--eval` writes its report beside the pack, `<pack>.eval.json`: it names your folders, and a pack is there to be shared.
+- `--eval --dry-run` on a finished pack measures nothing.
+- `--eval` after the 16-bit files were deleted says how to get them back, and `--download-only` then fetches the revision the pack was made from.
+- A model's `NOTICE` file goes into the pack, as its license asks.
+
 ## 1.0.2 - 2026-12-14
 
 - A Hugging Face login made in the browser (`hf auth login`) is used for private and gated models; before, only a pasted token was.

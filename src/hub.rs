@@ -145,7 +145,7 @@ pub fn list(repo: &str, revision: Option<&str>) -> Result<Listing, String> {
     match code {
         "200" => {}
         "404" if revision.is_some() => {
-            return Err(format!("{repo}: the revision this download began with is gone; delete its 16-bit files to begin again"));
+            return Err(format!("{repo}: the revision begun with is gone from the Hub; delete its 16-bit files, and a pack made from them, to begin again"));
         }
         "401" | "403" | "404" => {
             return Err(format!("{repo}: not on Hugging Face under this name, or private (if it is yours: `uvx hf auth login`)"));

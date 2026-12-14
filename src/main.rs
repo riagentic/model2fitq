@@ -114,11 +114,13 @@ fn check_source(dir: &Path) -> Result<(), String> {
     if !names.iter().any(|n| n == "config.json") { lacks("no config.json in it") } else { Ok(()) }
 }
 
-/// The engine reads tokenizer.json and a chat template. A model that keeps
-/// them in tokenizer-compat/ has them copied beside the pack.
-fn copy_tokenizer(src: &Path, out: &Path) -> Result<(), String> {
-    for name in ["tokenizer.json", "chat_template.jinja"] {
-        let (from, to) = (src.join("tokenizer-compat").join(name), out.join(name));
+/// What the converter leaves behind: the tokenizer.json and chat template the
+/// engine reads, when the model keeps them in tokenizer-compat/, and the
+/// notice a licence asks to pass on.
+fn complete(src: &Path, out: &Path) -> Result<(), String> {
+    let compat = src.join("tokenizer-compat");
+    for (dir, name) in [(&*compat, "tokenizer.json"), (&compat, "chat_template.jinja"), (src, "NOTICE"), (src, "NOTICE.txt"), (src, "NOTICE.md")] {
+        let (from, to) = (dir.join(name), out.join(name));
         if from.is_file() && !to.exists() {
             std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
@@ -149,8 +151,9 @@ fn convert(args: &Args) -> Result<(), String> {
     let mut revision = None;
     if let Some(repo) = &repo {
         let other = |what: &str, e: String| format!("{e}: name another folder with {what}");
-        hub::held(&out, repo).map_err(|e| other("--out", e))?;
-        revision = hub::held(&src, repo).map_err(|e| other("--src (and --out)", e))?;
+        // The files of a pack fetched again are those it was made from.
+        let packed = hub::held(&out, repo).map_err(|e| other("--out", e))?;
+        revision = hub::held(&src, repo).map_err(|e| other("--src (and --out)", e))?.or(packed);
     }
     let places: Vec<(PathBuf, bool)> = match &args.work {
         Some(work) => vec![absolute(work.clone())],
@@ -199,22 +202,27 @@ fn convert(args: &Args) -> Result<(), String> {
         println!("the 16-bit files are in {}", src.display());
         return Ok(());
     }
-    if finished && !args.eval {
-        copy_tokenizer(&src, &out)?;
+    if finished && (!args.eval || args.dry_run) {
+        complete(&src, &out)?;
         println!("already converted: {}\nto make it again, delete that folder or name another with --out", out.display());
         return Ok(());
     }
 
     if !to_fetch {
-        check_source(&src)?;
+        check_source(&src).map_err(|e| match &repo {
+            Some(_) if finished => format!("--eval compares with the 16-bit files, and {} has none: --download-only fetches them again", src.display()),
+            _ => e,
+        })?;
     }
 
     let gpu = machine::pick_gpu(&machine::gpus(), args.gpu)?;
     let cuda = machine::pick_toolkit(&machine::toolkits(), &gpu.arch)?;
     let converter = Converter::ready(gpu.index, cuda.home, lock)?;
+    // Beside the pack, not in it: the report names this machine's folders.
+    let report = format!("{}.eval.json", out.display());
     let measure = || {
-        let mut cmd = converter.fitq(["eval", "--orig"]);
-        run("measure the pack against the original", cmd.arg(&src).arg("--quant").arg(&out).arg("--out").arg(out.join("eval.json")))
+        let mut cmd = converter.eval();
+        run("measure the pack against the original", cmd.arg("--orig").arg(&src).arg("--quant").arg(&out).arg("--out").arg(&report))
     };
     if finished {
         return measure();
@@ -282,7 +290,7 @@ fn convert(args: &Args) -> Result<(), String> {
     run(&format!("convert on GPU {} ({} quality)", gpu.index, args.quality), &mut quantize)
         .map_err(|e| format!("{e}\nthe same command continues from the last finished step; to start over, delete {}", work.display()))?;
     kept.stay = false;
-    copy_tokenizer(&src, &out)?;
+    complete(&src, &out)?;
     if repo.is_some() && src.join(hub::ORIGIN).is_file() {
         std::fs::copy(src.join(hub::ORIGIN), out.join(hub::ORIGIN)).map_err(|e| format!("{}: {e}", out.display()))?;
     }
@@ -350,6 +358,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(empty.contains("no safetensors") && gguf.contains("GGUF") && bare.contains("no config.json"));
         assert_eq!(whole, Ok(()));
+    }
+
+    #[test]
+    fn a_pack_gets_what_the_converter_left_behind() {
+        let dir = std::env::temp_dir().join(format!("model2fitq-test-complete-{}", std::process::id()));
+        let (src, out) = (dir.join("src"), dir.join("out"));
+        std::fs::create_dir_all(src.join("tokenizer-compat")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        for (file, words) in [("src/tokenizer-compat/tokenizer.json", "theirs"), ("src/NOTICE.txt", "notice"), ("out/tokenizer.json", "kept")] {
+            std::fs::write(dir.join(file), words).unwrap();
+        }
+        let done = complete(&src, &out);
+        let read = |name: &str| std::fs::read_to_string(out.join(name)).ok();
+        let got = [read("tokenizer.json"), read("NOTICE.txt"), read("NOTICE")];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(done, Ok(()));
+        assert_eq!(got, [Some("kept".into()), Some("notice".into()), None]);
     }
 
     #[test]
