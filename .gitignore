@@ -1,0 +1,5 @@
+/target
+# The converter, when kept beside this tool: its own repository
+/dep
+# Notes of the one who works on it
+/todo.md
