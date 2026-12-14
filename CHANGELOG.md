@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 - 2026-12-14
+
+- A Hugging Face login made in the browser (`hf auth login`) is used for private and gated models; before, only a pasted token was.
+
 ## 1.0.1 - 2026-12-14
 
 - `--bpw` below 3 works for large models; the converter refused it after the download.

@@ -94,6 +94,12 @@ fn url_path(name: &str) -> String {
         .collect()
 }
 
+/// What can stand between quotes in curl's config. A browser login's token
+/// has dots, where an access token is letters and digits.
+fn is_token(t: &str) -> bool {
+    !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+}
+
 // ---- the world ----
 
 /// The user's Hugging Face token, where its own tools look for it.
@@ -103,7 +109,7 @@ fn token() -> Option<String> {
         .ok()
         .or_else(|| std::fs::read_to_string(home.join("token")).ok())
         .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        .filter(|t| is_token(t))
 }
 
 /// Runs curl. The token goes in on stdin: a command line is readable by
@@ -290,6 +296,12 @@ mod tests {
         assert_eq!(parse_origin(&format!("a/b {rev}\n")), Some(("a/b".into(), rev)));
         assert_eq!(parse_origin("a/b main"), None);
         assert_eq!(parse_origin(""), None);
+    }
+
+    #[test]
+    fn both_kinds_of_login_are_tokens() {
+        assert!(is_token("hf_abcDEF123") && is_token("hf_oauth_ab-c.de_f.gh"));
+        assert!(!is_token("") && !is_token("a b") && !is_token("a\"b") && !is_token("a\\b") && !is_token("a\nb"));
     }
 
     #[test]
