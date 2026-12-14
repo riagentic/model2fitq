@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1 - 2026-12-14
+
+- `--bpw` below 3 works for large models; the converter refused it after the download.
+- A folder without a model, or one that cannot be written to, is named before any work.
+- A model in Hugging Face's own cache folder gives the pack its name, not its revision.
+- A run that ends before the conversion starts leaves no files behind.
+- `--download-only --dry-run` tells the size.
+- Two models of one name from different owners are no longer taken for each other: files and packs tell which repo they are of.
+- A download continued later stays at the revision it began with.
+- Two runs cannot download into the same folder at once.
+- A gated model whose terms are not accepted is named before any work, also when a token is there.
+
 ## 1.0.0 - 2026-12-13
 
 One parameter is enough: `model2fitq owner/name`.

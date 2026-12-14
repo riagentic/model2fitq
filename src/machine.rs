@@ -157,9 +157,20 @@ pub fn toolkits() -> Vec<Toolkit> {
     on_path.chain(installed).filter(|home| home.join("bin/nvcc").is_file()).filter_map(toolkit).collect()
 }
 
-/// The disk `path` lives on, or will: the nearest folder that exists.
+/// The nearest folder that exists, at or above `path`.
+fn existing(path: &Path) -> &Path {
+    path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/"))
+}
+
+/// Whether a folder can be made or filled at `path`: tried, not guessed.
+pub fn writable(path: &Path) -> bool {
+    let probe = existing(path).join(format!(".model2fitq-{}", std::process::id()));
+    std::fs::File::create(&probe).is_ok() && std::fs::remove_file(&probe).is_ok()
+}
+
+/// The disk `path` lives on, or will.
 pub fn disk(path: &Path) -> Disk {
-    let at = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/"));
+    let at = existing(path);
     let out = Command::new("df").args(["-B1", "--output=avail,source"]).arg(at).output();
     let out = out.map(|o| text(&o.stdout)).unwrap_or_default();
     let mut words = out.lines().nth(1).unwrap_or_default().split_whitespace();

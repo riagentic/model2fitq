@@ -1,5 +1,5 @@
 //! The command line: what was asked for, or why it cannot be. Pure.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 model2fitq <model>
@@ -115,6 +115,15 @@ pub fn repo(model: &str) -> Option<String> {
     (ends && word(owner) && word(name)).then(|| format!("{owner}/{name}"))
 }
 
+/// The model's name from its folder. Hugging Face's own cache keeps it two
+/// folders up: models--owner--name/snapshots/<revision>.
+pub fn folder_name(dir: &Path) -> String {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let cached = dir.parent().filter(|p| name(p) == "snapshots").and_then(Path::parent).map(name);
+    let cached = cached.as_deref().and_then(|n| n.strip_prefix("models--")?.rsplit("--").next().map(String::from));
+    cached.unwrap_or_else(|| name(dir))
+}
+
 /// The pack's folder name: "Swift-Qwen4-35B-A3B-FITQ-4.00bpw".
 pub fn pack_name(model: &str, bpw: &str) -> String {
     format!("{model}-FITQ-{:.2}bpw", bpw.parse::<f64>().unwrap_or(4.0))
@@ -160,6 +169,8 @@ mod tests {
     #[test]
     fn the_pack_is_named_after_the_model() {
         assert_eq!(pack_name("Swift-Qwen4-35B-A3B", "4.0"), "Swift-Qwen4-35B-A3B-FITQ-4.00bpw");
+        assert_eq!(folder_name(Path::new("/m/Swift-Qwen4")), "Swift-Qwen4");
+        assert_eq!(folder_name(Path::new("/c/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de")), "Qwen3-0.6B");
         assert_eq!(pack_name("Y", "3.5"), "Y-FITQ-3.50bpw");
     }
 }

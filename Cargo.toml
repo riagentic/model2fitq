@@ -1,9 +1,10 @@
 [package]
 name = "model2fitq"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
-description = "One command from a 16-bit model to a FITQ pack the TensorFold engine serves"
+description = "One command from a 16-bit model to a FITQ pack"
 license = "Apache-2.0"
+repository = "https://github.com/riagentic/model2fitq"
 publish = false
 
 [profile.release]

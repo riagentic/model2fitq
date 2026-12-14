@@ -149,7 +149,8 @@ impl Converter {
         }
         // A Python error's last line says what is wrong; the rest is its way there.
         let err = text(&out.stderr);
-        Err(format!("the converter cannot take this model: {}", err.trim().lines().last().unwrap_or("no reason given")))
+        let last = err.trim().lines().last().unwrap_or("no reason given");
+        Err(format!("the converter cannot take this model: {}", last.split_once("Error: ").map_or(last, |(_, why)| why)))
     }
 
     /// What the run needs. Reads headers only: seconds, no GPU.

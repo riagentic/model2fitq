@@ -49,7 +49,7 @@ pub fn run(step: &str, cmd: &mut Command) -> Result<(), String> {
 
 fn packs_home() -> PathBuf {
     let shared = Path::new("/opt/models/fitq");
-    if shared.is_dir() { shared.into() } else { home().join(".local/share/fitq") }
+    if shared.is_dir() && machine::writable(shared) { shared.into() } else { home().join(".local/share/fitq") }
 }
 
 fn took(secs: u64) -> String {
@@ -85,6 +85,35 @@ fn lock(name: &str) -> Result<std::fs::File, String> {
     }
 }
 
+/// The files a run keeps beside the converter. They go when the run ends,
+/// whatever its end, but stay while there is a conversion to continue.
+struct Kept {
+    files: [PathBuf; 2],
+    stay: bool,
+    /// Held until the files are gone, so that they are never a next run's.
+    _lock: std::fs::File,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if !self.stay {
+            self.files.iter().for_each(|f| drop(std::fs::remove_file(f)));
+        }
+    }
+}
+
+/// A folder that can be a source, checked before anything is asked of the
+/// converter.
+fn check_source(dir: &Path) -> Result<(), String> {
+    let names: Vec<String> =
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let lacks = |what: &str| Err(format!("{}: {what}; name the folder of the original 16-bit model", dir.display()));
+    if !names.iter().any(|n| n.ends_with(".safetensors")) {
+        return lacks(if names.iter().any(|n| n.ends_with(".gguf")) { "a GGUF is already compressed" } else { "no safetensors in it" });
+    }
+    if !names.iter().any(|n| n == "config.json") { lacks("no config.json in it") } else { Ok(()) }
+}
+
 /// The engine reads tokenizer.json and a chat template. A model that keeps
 /// them in tokenizer-compat/ has them copied beside the pack.
 fn copy_tokenizer(src: &Path, out: &Path) -> Result<(), String> {
@@ -99,6 +128,9 @@ fn copy_tokenizer(src: &Path, out: &Path) -> Result<(), String> {
 
 fn convert(args: &Args) -> Result<(), String> {
     let began = Instant::now();
+    if !home().is_absolute() {
+        return Err("HOME is not set".into());
+    }
     // A folder as given, or a repo whose files are kept beside the packs.
     let local = std::fs::canonicalize(&args.model).ok().filter(|p| p.is_dir());
     let repo = match &local {
@@ -106,7 +138,7 @@ fn convert(args: &Args) -> Result<(), String> {
         None => Some(cli::repo(&args.model).ok_or(format!("{}: no such folder, and not a repo's name (owner/name)", args.model))?),
     };
     let name = match (&local, &repo) {
-        (Some(dir), _) => dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        (Some(dir), _) => cli::folder_name(dir),
         (_, repo) => repo.as_deref().and_then(|r| r.rsplit('/').next()).unwrap_or_default().into(),
     };
     let packs = packs_home();
@@ -114,6 +146,12 @@ fn convert(args: &Args) -> Result<(), String> {
     let src = local.unwrap_or_else(|| absolute(args.src.clone().unwrap_or_else(|| packs.join("src").join(&name))));
     let out = absolute(args.out.clone().unwrap_or_else(|| packs.join(cli::pack_name(&name, &args.bpw))));
     let pack = out.file_name().ok_or("--out names no folder")?.to_string_lossy().into_owned();
+    let mut revision = None;
+    if let Some(repo) = &repo {
+        let other = |what: &str, e: String| format!("{e}: name another folder with {what}");
+        hub::held(&out, repo).map_err(|e| other("--out", e))?;
+        revision = hub::held(&src, repo).map_err(|e| other("--src (and --out)", e))?;
+    }
     let places: Vec<(PathBuf, bool)> = match &args.work {
         Some(work) => vec![absolute(work.clone())],
         None => vec![PathBuf::from(format!("{}.work", out.display())), home().join(".cache/model2fitq").join(format!("{pack}.work"))],
@@ -134,7 +172,7 @@ fn convert(args: &Args) -> Result<(), String> {
 
     // A run being continued has its files: no network needed.
     let listing = match &repo {
-        Some(repo) if !(resuming || finished) || args.download_only => Some(hub::list(repo)?),
+        Some(repo) if !(resuming || finished) || args.download_only => Some(hub::list(repo, revision.as_deref())?),
         _ => None,
     };
     let lock = lock(&pack)?;
@@ -146,28 +184,29 @@ fn convert(args: &Args) -> Result<(), String> {
         (Some(repo), Some(listing)) => hub::download(repo, listing, &src, args.rate.as_deref()),
         _ => Ok(()),
     };
-    // Kept only while there is a run to continue.
     let settings = state_dir().join(format!("{pack}.settings.json"));
-    let tidy = || [&settings, &lock_path(&pack)].map(std::fs::remove_file);
+    let mut kept = Kept { files: [settings.clone(), lock_path(&pack)], stay: resuming, _lock: lock.try_clone().map_err(|e| format!("lock: {e}"))? };
     if args.download_only {
         let short = machine::short_disks(&[("download", &machine::disk(&src), fetch_bytes)]);
         if !short.is_empty() && !args.force {
             return Err(format!("not enough room:\n  - {}", short.join("\n  - ")));
         }
-        if !args.dry_run {
-            download()?;
-            println!("the 16-bit files are in {}", src.display());
+        if args.dry_run {
+            println!("{} to download to {}", size(fetch_bytes), src.display());
+            return Ok(());
         }
-        if !resuming {
-            let _ = tidy();
-        }
+        download()?;
+        println!("the 16-bit files are in {}", src.display());
         return Ok(());
     }
     if finished && !args.eval {
         copy_tokenizer(&src, &out)?;
-        let _ = tidy();
         println!("already converted: {}\nto make it again, delete that folder or name another with --out", out.display());
         return Ok(());
+    }
+
+    if !to_fetch {
+        check_source(&src)?;
     }
 
     let gpu = machine::pick_gpu(&machine::gpus(), args.gpu)?;
@@ -178,9 +217,7 @@ fn convert(args: &Args) -> Result<(), String> {
         run("measure the pack against the original", cmd.arg(&src).arg("--quant").arg(&out).arg("--out").arg(out.join("eval.json")))
     };
     if finished {
-        measure()?;
-        let _ = tidy();
-        return Ok(());
+        return measure();
     }
 
     // Files still to come are planned from the repo's headers.
@@ -192,6 +229,10 @@ fn convert(args: &Args) -> Result<(), String> {
     if !own_settings {
         note = converter::engine_note(&converter.engine_settings(planned, &settings)?);
         options.extend(["--model-settings".into(), settings.to_string_lossy().into_owned()]);
+    }
+    // Below 3 bits the converter wants to hear that it is meant.
+    if args.bpw.parse::<f64>().is_ok_and(|b| b < 3.0) {
+        options.push("--allow-lowbit".into());
     }
     let needs = converter.plan(planned, &options)?;
 
@@ -214,15 +255,15 @@ fn convert(args: &Args) -> Result<(), String> {
     }
     let mut why = short_disks(&machine::disk(work));
     why.extend(machine::short_memory((needs.ram, ram_free), (needs.vram, gpu.free), gpu.index));
-    if !resuming && (args.dry_run || !(why.is_empty() || args.force)) {
-        let _ = tidy();
-    }
     if !why.is_empty() {
         let short = format!("not enough room:\n  - {}", why.join("\n  - "));
         if !args.force {
             return Err(format!("{short}\n--work, --out and --src choose other disks; --force goes on anyway (the needs are estimates)"));
         }
         eprintln!("\n{short}\n--force: going on anyway");
+    }
+    if let Some(dir) = [&src, &out, work].into_iter().skip(usize::from(!to_fetch)).find(|d| !machine::writable(d)) {
+        return Err(format!("{}: cannot write there", dir.display()));
     }
     if args.dry_run {
         println!("\nready: without --dry-run the conversion starts");
@@ -235,15 +276,19 @@ fn convert(args: &Args) -> Result<(), String> {
         converter.engine_settings(&src, &settings)?;
     }
     eprintln!("\nSafe to stop at any time: the same command continues.");
+    kept.stay = true;
     let mut quantize = converter.fitq(["quantize", "--model"]);
     quantize.arg(&src).args(&options).arg("--out").arg(&out).arg("--work").arg(work).args(&args.extra);
     run(&format!("convert on GPU {} ({} quality)", gpu.index, args.quality), &mut quantize)
-        .map_err(|e| format!("{e}\nthe same command continues from the last finished step"))?;
+        .map_err(|e| format!("{e}\nthe same command continues from the last finished step; to start over, delete {}", work.display()))?;
+    kept.stay = false;
     copy_tokenizer(&src, &out)?;
+    if repo.is_some() && src.join(hub::ORIGIN).is_file() {
+        std::fs::copy(src.join(hub::ORIGIN), out.join(hub::ORIGIN)).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
     if args.eval {
         measure()?;
     }
-    let _ = tidy();
     println!("\ndone in {}: {}", took(began.elapsed().as_secs()), out.display());
     if let Some(note) = note {
         println!("NOTE: {note}");
@@ -288,6 +333,23 @@ mod tests {
         assert_eq!(pick_work(&places(false, false), |p| p == Path::new("/b")), Path::new("/b"));
         assert_eq!(pick_work(&places(false, false), |_| false), Path::new("/a"), "its shortfall is reported");
         assert_eq!(pick_work(&places(false, true), |p| p == Path::new("/a")), Path::new("/b"), "a run is continued in its place");
+    }
+
+    #[test]
+    fn a_folder_without_a_model_is_named() {
+        let dir = std::env::temp_dir().join(format!("model2fitq-test-{}", std::process::id()));
+        let put = |name: &str| std::fs::write(dir.join(name), "x").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = check_source(&dir).unwrap_err();
+        put("m.gguf");
+        let gguf = check_source(&dir).unwrap_err();
+        put("m.safetensors");
+        let bare = check_source(&dir).unwrap_err();
+        put("config.json");
+        let whole = check_source(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(empty.contains("no safetensors") && gguf.contains("GGUF") && bare.contains("no config.json"));
+        assert_eq!(whole, Ok(()));
     }
 
     #[test]

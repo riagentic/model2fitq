@@ -23,6 +23,16 @@ pub struct Listing {
     pub files: Vec<File>,
 }
 
+/// Kept in a folder of downloaded files: the repo and the revision they are
+/// of. Two repos may share a name and even every file's size.
+pub const ORIGIN: &str = ".model2fitq";
+
+/// "owner/name <revision>", as `download` writes it.
+pub fn parse_origin(line: &str) -> Option<(String, String)> {
+    let (repo, revision) = line.trim().split_once(' ')?;
+    is_hex(revision, 40).then(|| (repo.into(), revision.into()))
+}
+
 fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -106,26 +116,44 @@ fn curl(cmd: &mut Command) -> Result<Output, String> {
     child.wait_with_output().map_err(failed)
 }
 
-/// What the Hub holds for `repo`, or why it cannot be had.
-pub fn list(repo: &str) -> Result<Listing, String> {
+/// The revision of `repo` whose files `dir` holds, if it tells; an error when
+/// they are another repo's.
+pub fn held(dir: &Path, repo: &str) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(dir.join(ORIGIN)).ok().as_deref().and_then(parse_origin) {
+        Some((other, _)) if !other.eq_ignore_ascii_case(repo) => Err(format!("{} is of {other}, not of {repo}", dir.display())),
+        origin => Ok(origin.map(|(_, revision)| revision)),
+    }
+}
+
+/// What the Hub holds for `repo`, at `revision` when a download of it has
+/// begun, or why it cannot be had.
+pub fn list(repo: &str, revision: Option<&str>) -> Result<Listing, String> {
+    let at = revision.map_or(String::new(), |r| format!("/revision/{r}"));
     let out = curl(
         Command::new("curl")
-            .args(["-sS", "-L", "--retry", "5", "-w", "\n%{http_code}", &format!("{HUB}/api/models/{repo}?blobs=true")])
+            .args(["-sS", "-L", "--retry", "5", "-w", "\n%{http_code}", &format!("{HUB}/api/models/{repo}{at}?blobs=true")])
             .stdout(Stdio::piped()),
     )?;
     let body = text(&out.stdout);
     let (json, code) = body.rsplit_once('\n').unwrap_or(("", ""));
-    let access = format!("accept its terms on {HUB}/{repo}, then run `uvx hf auth login` once");
     match code {
         "200" => {}
+        "404" if revision.is_some() => {
+            return Err(format!("{repo}: the revision this download began with is gone; delete its 16-bit files to begin again"));
+        }
         "401" | "403" | "404" => {
             return Err(format!("{repo}: not on Hugging Face under this name, or private (if it is yours: `uvx hf auth login`)"));
         }
         _ => return Err(format!("Hugging Face did not answer (status {code}): is the network up?")),
     }
     let listing = parse_listing(json).ok_or(format!("{repo}: the Hub's listing cannot be read"))?;
-    if listing.gated && token().is_none() {
-        return Err(format!("{repo} is gated: {access}"));
+    // The listing of a gated repo is open to all, its files are not.
+    if listing.gated {
+        let url = format!("{HUB}/{repo}/resolve/{}/config.json", listing.revision);
+        let head = curl(Command::new("curl").args(["-sS", "-I", "--retry", "5", "-o", "/dev/null", "-w", "%{http_code}", &url]).stdout(Stdio::piped()))?;
+        if ["401", "403"].contains(&text(&head.stdout).as_str()) {
+            return Err(format!("{repo} is gated: accept its terms on {HUB}/{repo}, then run `uvx hf auth login` once"));
+        }
     }
     Ok(Listing { files: wanted(listing.files).map_err(|e| format!("{repo}: {e}"))?, ..listing })
 }
@@ -190,6 +218,16 @@ pub fn download(repo: &str, listing: &Listing, to: &Path, rate: Option<&str>) ->
     if todo.is_empty() {
         return Ok(());
     }
+    // One download per folder, whatever packs it is for.
+    let origin = to.join(ORIGIN);
+    let io = |e: std::io::Error| format!("{}: {e}", origin.display());
+    std::fs::create_dir_all(to).map_err(io)?;
+    let mut held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&origin).map_err(io)?;
+    held.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => format!("another model2fitq is downloading to {} right now", to.display()),
+        std::fs::TryLockError::Error(e) => io(e),
+    })?;
+    writeln!(held, "{repo} {}", listing.revision).map_err(io)?;
     let cap = rate.map_or(String::new(), |r| format!(", capped at {r}/s"));
     eprintln!("\n== download {} of {} files, {}{cap}, to {}", todo.len(), listing.files.len(), size(left), to.display());
     for (i, f) in todo.iter().enumerate() {
@@ -244,6 +282,14 @@ mod tests {
         assert_eq!(names(wanted(vec![file("consolidated.safetensors")]).unwrap()), ["consolidated.safetensors"]);
         assert!(wanted(vec![file("m.gguf")]).unwrap_err().contains("GGUF"));
         assert!(wanted(vec![file("m.bin")]).unwrap_err().contains("no safetensors"));
+    }
+
+    #[test]
+    fn a_folder_tells_whose_files_it_holds() {
+        let rev = "c1".repeat(20);
+        assert_eq!(parse_origin(&format!("a/b {rev}\n")), Some(("a/b".into(), rev)));
+        assert_eq!(parse_origin("a/b main"), None);
+        assert_eq!(parse_origin(""), None);
     }
 
     #[test]
