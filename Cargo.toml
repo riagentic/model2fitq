@@ -1,6 +1,6 @@
 [package]
 name = "model2fitq"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "One command from a 16-bit model to a FITQ pack the TensorFold engine serves"
 license = "Apache-2.0"
